@@ -26,6 +26,9 @@ class VoiceChatClient {
     this.eventsLog = document.getElementById('events-log');
     this.botVideoContainer = document.getElementById('bot-video-container');
 
+    this.jdTextarea = document.getElementById('jd-textarea');
+    this.botNatureSelect = document.getElementById('bot-nature-select');
+
     // Populate transport selector with available transports
     this.transportSelect.innerHTML = '';
     AVAILABLE_TRANSPORTS.forEach((transport) => {
@@ -63,6 +66,7 @@ class VoiceChatClient {
       if (this.isConnected) {
         this.disconnect();
       } else {
+        if(this.validateConfig())
         this.connect();
       }
     });
@@ -78,7 +82,38 @@ class VoiceChatClient {
 
   async connect() {
     try {
+
+      const config = this.getConfig();
+      
       this.addEvent('connecting', `Using ${this.transportType} transport`);
+      this.addEvent('config', `Bot Nature: ${config.botNature}, JD Length: ${config.jd.length} chars`);
+
+      const configServerUrl = import.meta.env.VITE_CONFIG_SERVER_URL || 'http://localhost:7861';
+    try {
+      this.addEvent('saving-config', 'Saving interview configuration...');
+      const response = await fetch(`${configServerUrl}/api/interview-config`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          botNature: config.botNature,
+          jd: config.jd,
+        }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
+        throw new Error(errorData.error || `Failed to save config: ${response.statusText}`);
+      }
+
+      const result = await response.json();
+      this.addEvent('config-saved', `Configuration saved: ${result.message}`);
+    } catch (error) {
+      this.addEvent('config-error', `Failed to save config: ${error.message}`);
+      // Continue with connection anyway - backend will use defaults
+      console.warn('Config save failed, continuing with defaults:', error);
+    }
 
       // Create transport using config
       const transport = await createTransport(this.transportType);
@@ -276,6 +311,34 @@ class VoiceChatClient {
     this.eventsLog.appendChild(eventDiv);
     this.eventsLog.scrollTop = this.eventsLog.scrollHeight;
   }
+
+  validateConfig() {
+  const jd = this.jdTextarea.value.trim();
+  if (!jd) {
+    alert('Please enter a Job Description (JD) before starting the interview.');
+    this.jdTextarea.focus();
+    return false;
+  }
+  if (jd.length < 50) {
+    alert('Job Description should be at least 50 characters long.');
+    this.jdTextarea.focus();
+    return false;
+  }
+  return true;
+}
+
+
+
+  getConfig() {
+  return {
+    botNature: this.botNatureSelect.value,
+    jd: this.jdTextarea.value.trim(),
+  }
+
+  
+}
+
+
 }
 
 // Initialize when DOM is loaded

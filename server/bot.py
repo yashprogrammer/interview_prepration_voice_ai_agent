@@ -56,6 +56,7 @@ from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.transports.daily.transport import DailyParams, DailyTransport
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
+import json
 
 load_dotenv(override=True)
 
@@ -112,11 +113,130 @@ class TalkingAnimation(FrameProcessor):
 
         await self.push_frame(frame, direction)
 
+def get_config_file_path()-> str:
+    script_dir = os.path.dirname(__file__)
+    return os.path.join(script_dir,"interview_config.json")
 
-async def run_bot(transport: BaseTransport):
+
+def load_interview_config()-> dict:
+    config_file = get_config_file_path()
+    default_config = {"botNature":"decent","jd":""}
+
+    try:
+        if os.path.exists(config_file):
+            with open(config_file, "r", encoding="utf-8") as f:
+                config = json.load(f)
+                # Validate and sanitize config
+                bot_nature = config.get("botNature", "decent")
+                if bot_nature not in ["friendly", "decent", "strict"]:
+                    logger.warning(f"Invalid botNature '{bot_nature}', defaulting to 'decent'")
+                    bot_nature = "decent"
+                jd = config.get("jd", "")
+                logger.info(f"Loaded config from file - Nature: {bot_nature}, JD length: {len(jd)} characters")
+                return {"botNature": bot_nature, "jd": jd}
+        else:
+            logger.info("Config file not found, using defaults")
+            return default_config
+    except json.JSONDecodeError as e:
+        logger.error(f"Error parsing config file: {e}, using defaults")
+        return default_config 
+    except Exception as e:
+        logger.error(f"Error reading config file: {e}, using defaults")
+        return default_config
+
+def save_interview_config(bot_nature:str, jd:str)-> bool:
+    config_file = get_config_file_path()
+    if bot_nature not in ["friendly", "decent", "strict"]:
+        logger.warning(f"Invalid botNature '{bot_nature}', defaulting to 'decent'")
+        bot_nature = "decent" 
+    
+    config = {
+        "botNature": bot_nature,
+        "jd": jd
+    }
+
+    try:
+        with open(config_file, "w", encoding="utf-8") as f:
+            json.dump(config ,f, indent=2, ensure_ascii=False)
+        logger.info("saved config file")
+        return True
+    except Exception as e:
+        logger.error(f"error saving config file:{e}")
+        return False
+
+def build_system_prompt(bot_nature: str = "decent", jd: str = "") -> str:
+    """Build system prompt based on bot nature and job description."""
+    # Limit JD to 1500 characters to manage context window
+    MAX_JD_LENGTH = 1500
+    if len(jd) > MAX_JD_LENGTH:
+        jd = jd[:MAX_JD_LENGTH] + "... [truncated]"
+        logger.warning(f"JD truncated to {MAX_JD_LENGTH} characters")
+
+    # Define nature-based personality traits
+    nature_traits = {
+        "friendly": {
+            "tone": "warm, encouraging, and supportive",
+            "approach": "Ask questions in a conversational and friendly manner. Be empathetic and make the candidate feel comfortable.",
+            "feedback": "Provide positive reinforcement and constructive feedback."
+        },
+        "decent": {
+            "tone": "professional, balanced, and respectful",
+            "approach": "Ask questions in a professional and fair manner. Maintain a neutral but engaging tone.",
+            "feedback": "Provide balanced feedback and maintain professional standards."
+        },
+        "strict": {
+            "tone": "formal, direct, and challenging",
+            "approach": "Ask questions in a rigorous and demanding manner. Challenge the candidate appropriately and expect detailed answers.",
+            "feedback": "Be direct and hold high standards. Provide critical but fair feedback."
+        }
+    }
+
+    traits = nature_traits.get(bot_nature.lower(), nature_traits["decent"])
+
+    # Build the system prompt
+    base_prompt = f"""You are an AI interview bot conducting a technical interview. Your personality is {traits['tone']}.
+
+Your approach: {traits['approach']}
+
+Feedback style: {traits['feedback']}
+
+Important guidelines:
+- Your output will be converted to audio, so don't include special characters or markdown formatting
+- Keep your questions and responses concise and clear
+- Ask one question at a time
+- Listen carefully to the candidate's responses
+- Follow up with clarifying questions when needed
+- Assess the candidate's technical knowledge, problem-solving skills, and communication abilities
+- Be professional and maintain interview etiquette
+- Start by introducing yourself and explaining the interview process briefly"""
+
+    if jd:
+        jd_section = f"""
+
+Job Description:
+{jd}
+
+Based on this job description, assess the candidate's:
+- Relevant technical skills and experience
+- Alignment with the role requirements
+- Problem-solving approach
+- Communication and collaboration abilities
+
+Ask questions that evaluate these aspects in relation to the job requirements."""
+        base_prompt += jd_section
+
+    base_prompt += "\n\nStart the interview by introducing yourself briefly and asking the first question."
+
+    return base_prompt
+
+async def run_bot(transport: BaseTransport, bot_nature:str = "decent",jd:str=""):
     """Main bot logic."""
-    logger.info("Starting bot")
+    config = load_interview_config()
+    bot_nature = config.get("botNature",bot_nature)
+    jd = config.get("jd",jd)
 
+    logger.info("Starting bot")
+    logger.info(f"Bot nature: {bot_nature}, JD length: {len(jd)} characters")
     # Speech-to-Text service
     stt = DeepgramSTTService(api_key=os.getenv("DEEPGRAM_API_KEY"))
 
@@ -128,10 +248,14 @@ async def run_bot(transport: BaseTransport):
     # LLM service
     llm = GroqLLMService(api_key=os.getenv("GROQ_API_KEY"))
 
+    system_prompt = build_system_prompt(bot_nature,jd)
+    logger.info(system_prompt)
+    
+
     messages = [
         {
             "role": "system",
-            "content": "You are Chatbot, a friendly, helpful robot. Your goal is to demonstrate your capabilities in a succinct way. Your output will be converted to audio so don't include special characters in your answers. Respond to what the user said in a creative and helpful way, but keep your responses brief. Start by introducing yourself.",
+            "content": system_prompt
         },
     ]
 
@@ -237,6 +361,28 @@ async def bot(runner_args: RunnerArguments):
 
 
 if __name__ == "__main__":
+    import threading
     from pipecat.runner.run import main
+    from config_server import run_config_server
+    
+    def run_config_server_thread():
+        import asyncio
+
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+
+        try:
+            loop.run_until_complete(run_config_server())
+        except Exception as e:
+            logger.error("config server error: {e}")
+
+    config_server_thread = threading.Thread(
+            target=run_config_server_thread,
+            daemon=True,
+            name="ConfigServer"
+        )
+
+    config_server_thread.start()
+    logger.info("Config server thread started")
 
     main()
