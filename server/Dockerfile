@@ -1,16 +1,29 @@
-FROM dailyco/pipecat-base:latest
+FROM python:3.11-slim-bookworm
 
-# Enable bytecode compilation
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    ffmpeg \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install uv
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/uv
+
+# Configure uv
 ENV UV_COMPILE_BYTECODE=1
-
-# Copy from the cache instead of linking since it's a mounted volume
 ENV UV_LINK_MODE=copy
 
-# Install the project's dependencies using the lockfile and settings
+# Set working directory
+WORKDIR /app
+
+# Install dependencies
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-    uv sync --locked --no-install-project --no-dev
+    uv sync --frozen --no-install-project --no-dev
+
+# Add virtual environment to PATH
+ENV PATH="/app/.venv/bin:$PATH"
 
 # Copy the application code
 COPY ./assets assets
@@ -23,4 +36,4 @@ COPY ./interview_config.json interview_config.json
 EXPOSE 7860
 EXPOSE 7861
 
-CMD ["uv", "run", "bot.py"]
+CMD ["python", "bot.py"]
