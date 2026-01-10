@@ -17,3 +17,10 @@ COPY ./assets assets
 # Select the bot implementation by uncommenting the appropriate line
 COPY ./bot-openai.py bot.py
 # COPY ./bot-gemini.py bot.py
+COPY ./config_server.py config_server.py
+COPY ./interview_config.json interview_config.json
+
+EXPOSE 7860
+EXPOSE 7861
+
+CMD ["uv", "run", "bot.py"]
